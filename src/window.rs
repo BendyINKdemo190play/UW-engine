@@ -15,7 +15,7 @@ use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use crate::core::FixedTimestep;
 use crate::geometry::Vec2;
 use crate::audio::Audio;
-use crate::project::{ProjectDef, Sfx};
+use crate::project::{scene_bounds, ProjectDef, Sfx};
 use crate::render::{draw_scene, shop_slots, Assets, Canvas, Color, Hud, View};
 use crate::sim::{Simulation, Status};
 
@@ -58,12 +58,12 @@ pub fn run_window(project: &ProjectDef, asset_root: &std::path::Path) -> Result<
     let mut last = Instant::now();
 
     let g = project.grid;
-    let field_w = g.cols as f32 * g.cell_size;
-    let field_h = g.rows as f32 * g.cell_size;
-    let scale = ((WIDTH as f32 - 40.0) / field_w).min((HEIGHT as f32 - 40.0) / field_h);
+    // Масштаб подбирается под всю сцену: поле, область фона и украшения.
+    let (min, max) = scene_bounds(&g, &project.visuals);
+    let scale = ((WIDTH as f32 - 40.0) / (max.x - min.x)).min((HEIGHT as f32 - 40.0) / (max.y - min.y));
     let view = View {
         scale,
-        offset: Vec2::new(g.origin.x - 20.0 / scale, g.origin.y - 20.0 / scale),
+        offset: Vec2::new(min.x - 20.0 / scale, min.y - 20.0 / scale),
     };
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
@@ -129,7 +129,7 @@ pub fn run_window(project: &ProjectDef, asset_root: &std::path::Path) -> Result<
             denied: sim.time < denied_until,
             paused,
         };
-        draw_scene(&mut canvas, &sim, &g, &project.path, view, hitboxes, hud, &mut assets);
+        draw_scene(&mut canvas, &sim, &g, &project.visuals, &project.path, view, hitboxes, hud, &mut assets);
         for (dst, px) in buffer.iter_mut().zip(canvas.pixels.chunks_exact(4)) {
             *dst = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
         }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::{Cell, CellRule, Grid};
 use crate::geometry::Vec2;
-use crate::project::{storage, CoinDef, EconomyDef, GridDef, LogicGraph, Link, Node, NodeKind, Placement, ProjectDef, SoundsDef, UnitDef, UnitTypeDef, ValidationError, WaveDef};
+use crate::project::{storage, CoinDef, EconomyDef, GridDef, LogicGraph, Link, Node, NodeKind, Placement, ProjectDef, SoundsDef, UnitDef, UnitTypeDef, ValidationError, VisualsDef, WaveDef};
 use crate::sim::components::SpriteDef;
 use crate::sim::content::EnemyDef;
 
@@ -473,6 +473,24 @@ impl Editor {
         }
         self.apply(|p| {
             p.sounds = sounds.clone();
+            Ok(())
+        })
+    }
+
+    /// Оформление поля целиком: фон, картинки клеток и украшения.
+    /// Пустая строка у картинки означает «не задано».
+    pub fn set_visuals(&mut self, visuals: VisualsDef) -> Result<(), EditError> {
+        let mut v = visuals;
+        for slot in [&mut v.background, &mut v.cell_even, &mut v.cell_odd] {
+            if slot.as_deref().is_some_and(|f| f.trim().is_empty()) {
+                *slot = None;
+            }
+        }
+        if let Some(reason) = v.problem() {
+            return Err(EditError::Invalid(reason));
+        }
+        self.apply(|p| {
+            p.visuals = v.clone();
             Ok(())
         })
     }

@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use uw_engine::package;
 use uw_engine::render::{draw_scene, Assets, Canvas, Hud, View};
 use uw_engine::geometry::Vec2;
-use uw_engine::project::{demo_project, storage, ProjectDef};
+use uw_engine::project::{demo_project, scene_bounds, storage, ProjectDef};
 use uw_engine::sim::Status;
 
 const DT: f32 = 1.0 / 60.0;
@@ -335,15 +335,13 @@ fn cmd_snapshot(args: &[String]) -> ExitCode {
 
     // Кадр 960x540. Масштаб подбирается под поле, с отступом.
     let (w, h) = (960u32, 540u32);
-    let g = &project.grid;
-    let field_w = g.cols as f32 * g.cell_size;
-    let field_h = g.rows as f32 * g.cell_size;
-    let scale = ((w as f32 - 40.0) / field_w).min((h as f32 - 40.0) / field_h);
-    let offset = Vec2::new(g.origin.x - 20.0 / scale, g.origin.y - 20.0 / scale);
+    let (min, max) = scene_bounds(&project.grid, &project.visuals);
+    let scale = ((w as f32 - 40.0) / (max.x - min.x)).min((h as f32 - 40.0) / (max.y - min.y));
+    let offset = Vec2::new(min.x - 20.0 / scale, min.y - 20.0 / scale);
     let view = View { scale, offset };
     let mut canvas = Canvas::new(w, h, uw_engine::render::Color::rgb(0, 0, 0));
     let mut assets = Assets::new(root_of(positional[0]));
-    draw_scene(&mut canvas, &sim, &project.grid, &project.path, view, hitboxes, Hud::default(), &mut assets);
+    draw_scene(&mut canvas, &sim, &project.grid, &project.visuals, &project.path, view, hitboxes, Hud::default(), &mut assets);
     let out = Path::new(positional[1]);
     match canvas.save_png(out) {
         Ok(()) => {

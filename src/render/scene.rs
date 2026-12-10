@@ -2,11 +2,11 @@
 //! Коллайдеры рисуются по реальным мировым фигурам, поэтому на кадре видно,
 //! что хитбоксы совпадают с повёрнутыми объектами.
 
-use super::assets::{draw_sprite, Assets};
+use super::assets::{draw_image_rect, draw_sprite, Assets};
 use super::canvas::{Canvas, Color};
 use super::text::{draw_label, draw_label_centered, label_width};
 use crate::geometry::{Vec2, WorldShape};
-use crate::project::GridDef;
+use crate::project::{scene_bounds, GridDef, VisualsDef};
 use crate::sim::collision::world_parts;
 use crate::sim::components::{Coin, Colliders, Enemy, Health, LobShell, Projectile, SpriteDef, SpriteRef, Transform, Unit};
 use crate::sim::economy::GOLD;
@@ -72,12 +72,13 @@ pub fn shop_slots(canvas_h: f32, count: usize) -> Vec<(usize, (f32, f32, f32, f3
         .collect()
 }
 
-/// Рисует сцену: поле, дорожку, юниты, противников, снаряды, монеты, магазин и HUD.
+/// Рисует сцену: фон, поле, украшения, дорожку, юниты, противников, снаряды, монеты, магазин и HUD.
 /// `show_hitboxes` включает отображение реальных коллайдеров.
 pub fn draw_scene(
     canvas: &mut Canvas,
     sim: &Simulation,
     grid: &GridDef,
+    visuals: &VisualsDef,
     path: &[Vec2],
     view: View,
     show_hitboxes: bool,
@@ -85,7 +86,9 @@ pub fn draw_scene(
     assets: &mut Assets,
 ) {
     canvas.clear(BG);
-    draw_grid(canvas, grid, view);
+    draw_background(canvas, grid, visuals, view, assets);
+    draw_grid(canvas, grid, visuals, view, assets);
+    draw_decor(canvas, visuals, view, assets);
     draw_path(canvas, path, grid, view);
 
     // Юниты: спрайт, если задан; иначе цветное тело по коллайдерам.
@@ -197,15 +200,49 @@ fn draw_entity_sprite(
     }
 }
 
-fn draw_grid(canvas: &mut Canvas, grid: &GridDef, view: View) {
+/// Фон: картинка растягивается на область фона (или на всю сцену). Без картинки ничего не рисуется.
+fn draw_background(canvas: &mut Canvas, grid: &GridDef, visuals: &VisualsDef, view: View, assets: &mut Assets) {
+    let Some(file) = visuals.background.as_deref() else {
+        return;
+    };
+    let (min, max) = scene_bounds(grid, visuals);
+    let (a, b) = match visuals.area {
+        Some(r) => (Vec2::new(r.x, r.y), Vec2::new(r.x + r.w, r.y + r.h)),
+        None => (min, max),
+    };
+    let (a, b) = (view.to_screen(a), view.to_screen(b));
+    if let Some(img) = assets.get(file) {
+        draw_image_rect(canvas, img, a.x, a.y, b.x, b.y);
+    }
+}
+
+/// Клетки: картинка по чётности клетки (шахматка), если задана; иначе цвет.
+fn draw_grid(canvas: &mut Canvas, grid: &GridDef, visuals: &VisualsDef, view: View, assets: &mut Assets) {
     for row in 0..grid.rows {
         for col in 0..grid.cols {
             let x = grid.origin.x + col as f32 * grid.cell_size;
             let y = grid.origin.y + row as f32 * grid.cell_size;
             let a = view.to_screen(Vec2::new(x, y));
             let b = view.to_screen(Vec2::new(x + grid.cell_size, y + grid.cell_size));
-            let c = if (row + col) % 2 == 0 { CELL_A } else { CELL_B };
-            canvas.fill_rect(a.x, a.y, b.x, b.y, c);
+            let file = if (row + col) % 2 == 0 { visuals.cell_even.as_deref() } else { visuals.cell_odd.as_deref() };
+            match file.and_then(|f| assets.get(f)) {
+                Some(img) => draw_image_rect(canvas, img, a.x, a.y, b.x, b.y),
+                None => {
+                    let c = if (row + col) % 2 == 0 { CELL_A } else { CELL_B };
+                    canvas.fill_rect(a.x, a.y, b.x, b.y, c);
+                }
+            }
+        }
+    }
+}
+
+/// Украшения: картинки на своих прямоугольниках, поверх фона и поля, под дорожкой и юнитами.
+fn draw_decor(canvas: &mut Canvas, visuals: &VisualsDef, view: View, assets: &mut Assets) {
+    for d in &visuals.decor {
+        let a = view.to_screen(Vec2::new(d.x, d.y));
+        let b = view.to_screen(Vec2::new(d.x + d.w, d.y + d.h));
+        if let Some(img) = assets.get(&d.file) {
+            draw_image_rect(canvas, img, a.x, a.y, b.x, b.y);
         }
     }
 }

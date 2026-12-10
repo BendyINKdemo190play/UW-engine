@@ -7,10 +7,12 @@ pub mod logic;
 pub mod sounds;
 pub mod storage;
 pub mod unit_types;
+pub mod visuals;
 
 pub use logic::{Compare, Link, LogicGraph, Node, NodeKind, Quantity, Trigger};
 pub use sounds::{Sfx, SoundsDef};
 pub use unit_types::{AttackDef, Placement, UnitTypeDef};
+pub use visuals::{scene_bounds, DecorDef, RectDef, VisualsDef};
 
 use crate::geometry::Vec2;
 use crate::core::{Cell, CellRule, Grid};
@@ -53,6 +55,9 @@ pub struct ProjectDef {
     /// Типы юнитов, созданные пользователем: их имена, цены, атаки и картинки.
     #[serde(default)]
     pub unit_types: Vec<UnitTypeDef>,
+    /// Оформление: фон, картинки клеток и украшения. Пусто — цвета по умолчанию.
+    #[serde(default, skip_serializing_if = "VisualsDef::is_empty")]
+    pub visuals: VisualsDef,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -138,6 +143,8 @@ pub enum ValidationError {
     BadLogic { reason: String },
     /// Скорость противника не годна; `reason` объясняет почему.
     BadSpeed { index: usize, reason: String },
+    /// Оформление не годно; `reason` объясняет почему.
+    BadVisuals { reason: String },
 }
 
 impl ProjectDef {
@@ -185,6 +192,9 @@ impl ProjectDef {
         }
         for reason in self.logic.problems() {
             errs.push(ValidationError::BadLogic { reason });
+        }
+        if let Some(reason) = self.visuals.problem() {
+            errs.push(ValidationError::BadVisuals { reason });
         }
         if self.waves.is_empty() {
             errs.push(ValidationError::NoWaves);
@@ -424,6 +434,21 @@ impl ProjectDef {
                 uses.push(format!("звук: {}", sfx.label().to_lowercase()));
             }
         }
+        let v = &self.visuals;
+        if v.background.as_deref() == Some(path) {
+            uses.push("фон поля".into());
+        }
+        if v.cell_even.as_deref() == Some(path) {
+            uses.push("клетки A (шахматка)".into());
+        }
+        if v.cell_odd.as_deref() == Some(path) {
+            uses.push("клетки B (шахматка)".into());
+        }
+        for (i, d) in v.decor.iter().enumerate() {
+            if d.file == path {
+                uses.push(format!("украшение {}", i + 1));
+            }
+        }
         uses
     }
 
@@ -441,6 +466,17 @@ impl ProjectDef {
                 s.file = to.into();
                 n += 1;
             }
+        }
+        let v = &mut self.visuals;
+        for slot in [&mut v.background, &mut v.cell_even, &mut v.cell_odd] {
+            if slot.as_deref() == Some(from) {
+                *slot = Some(to.into());
+                n += 1;
+            }
+        }
+        for d in v.decor.iter_mut().filter(|d| d.file == from) {
+            d.file = to.into();
+            n += 1;
         }
         for sfx in Sfx::ALL {
             let slot = self.sounds.slot_mut(sfx);
@@ -515,6 +551,7 @@ pub fn demo_project() -> ProjectDef {
         coins: Some(coins),
         sounds: demo_sounds(),
         unit_types: demo_unit_types(),
+        visuals: VisualsDef::default(),
         logic: LogicGraph {
             nodes: vec![
                 Node { id: 1, x: 40.0, y: 40.0, kind: NodeKind::Trigger(Trigger::WaveStarted) },
@@ -576,6 +613,9 @@ impl ValidationError {
             }
             ValidationError::BadLogic { reason } => {
                 format!("логика: {reason}")
+            }
+            ValidationError::BadVisuals { reason } => {
+                format!("оформление: {reason}")
             }
             ValidationError::BadSpeed { index, reason } => {
                 format!("у противника {} скорость: {}", index + 1, reason)

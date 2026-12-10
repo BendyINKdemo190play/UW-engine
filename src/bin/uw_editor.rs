@@ -17,7 +17,7 @@ use uw_engine::core::Cell;
 use uw_engine::audio::Audio;
 use uw_engine::editor::{EditError, Editor};
 use uw_engine::geometry::Vec2 as WorldVec;
-use uw_engine::project::{demo_project, AttackDef, CoinDef, Placement, Sfx, UnitTypeDef, WaveDef};
+use uw_engine::project::{demo_project, scene_bounds, AttackDef, CoinDef, Placement, RectDef, Sfx, UnitTypeDef, WaveDef};
 use uw_engine::render::assets::{frame_index, load_png, state_frame};
 use uw_engine::sim::components::{Clip, SpriteDef};
 use uw_engine::sim::content::{EnemyDef, SpeedRule};
@@ -385,7 +385,10 @@ impl App {
     }
 
     fn tools(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Инструменты");
+        ui.heading("Что делаем");
+        ui.label("1. Выберите, что ставить: юнит, «Выбор» или «Дорожку».");
+        ui.label("2. Щелчок по полю ставит юнит или двигает дорожку.");
+        ui.label("3. Правый щелчок удаляет юнит или точку дорожки.");
         ui.separator();
         let types = self.editor.project().unit_types.clone();
         if types.is_empty() {
@@ -414,8 +417,6 @@ impl App {
             }
         }
         ui.separator();
-        ui.label("Правый щелчок удаляет юнит или точку дорожки.");
-        ui.separator();
         let problems = self.editor.problems();
         if problems.is_empty() {
             ui.colored_label(Color32::from_rgb(120, 210, 130), "Проект корректен, можно играть.");
@@ -429,34 +430,52 @@ impl App {
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
         let grid = self.editor.project().grid;
+        let visuals = self.editor.project().visuals.clone();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let field_w = grid.cols as f32 * grid.cell_size;
-        let field_h = grid.rows as f32 * grid.cell_size;
-        let scale = ((rect.width() - 24.0) / field_w).min((rect.height() - 24.0) / field_h);
+        // Масштаб подбирается под всю сцену: поле, область фона и украшения.
+        let (world_min, world_max) = scene_bounds(&grid, &visuals);
+        let (scene_w, scene_h) = (world_max.x - world_min.x, world_max.y - world_min.y);
+        let scale = ((rect.width() - 24.0) / scene_w).min((rect.height() - 24.0) / scene_h);
         let origin = rect.min + egui::vec2(
-            (rect.width() - field_w * scale) / 2.0,
-            (rect.height() - field_h * scale) / 2.0,
+            (rect.width() - scene_w * scale) / 2.0,
+            (rect.height() - scene_h * scale) / 2.0,
         );
         let to_screen = |p: WorldVec| -> Pos2 {
-            origin + egui::vec2((p.x - grid.origin.x) * scale, (p.y - grid.origin.y) * scale)
+            origin + egui::vec2((p.x - world_min.x) * scale, (p.y - world_min.y) * scale)
         };
         let to_world = |pos: Pos2| -> WorldVec {
             WorldVec::new(
-                (pos.x - origin.x) / scale + grid.origin.x,
-                (pos.y - origin.y) / scale + grid.origin.y,
+                (pos.x - origin.x) / scale + world_min.x,
+                (pos.y - origin.y) / scale + world_min.y,
             )
         };
         let cell_of = |pos: Pos2| -> Option<Cell> {
             let w = to_world(pos);
-            let col = (w.x / grid.cell_size).floor();
-            let row = (w.y / grid.cell_size).floor();
+            let col = ((w.x - grid.origin.x) / grid.cell_size).floor();
+            let row = ((w.y - grid.origin.y) / grid.cell_size).floor();
             (col >= 0.0 && row >= 0.0 && col < grid.cols as f32 && row < grid.rows as f32)
                 .then(|| Cell { col: col as u32, row: row as u32 })
         };
 
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(20, 23, 30));
+        let ctx = ui.ctx().clone();
+        let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
 
+        // Фон: картинка на области фона (или на всей сцене).
+        if let Some(file) = visuals.background.clone() {
+            let (a, b) = match visuals.area {
+                Some(r) => (WorldVec::new(r.x, r.y), WorldVec::new(r.x + r.w, r.y + r.h)),
+                None => (world_min, world_max),
+            };
+            if let Some(tex) = self.sprite_texture(&ctx, &file) {
+                painter.image(tex.id(), Rect::from_min_max(to_screen(a), to_screen(b)), full_uv, Color32::WHITE);
+            }
+        }
+
+        // Клетки: картинка по чётности (шахматка), иначе цвет.
+        let tile_even = visuals.cell_even.clone().and_then(|f| self.sprite_texture(&ctx, &f));
+        let tile_odd = visuals.cell_odd.clone().and_then(|f| self.sprite_texture(&ctx, &f));
         for row in 0..grid.rows {
             for col in 0..grid.cols {
                 let a = to_screen(WorldVec::new(
@@ -464,8 +483,26 @@ impl App {
                     grid.origin.y + row as f32 * grid.cell_size,
                 ));
                 let b = a + egui::vec2(grid.cell_size * scale, grid.cell_size * scale);
-                let c = if (row + col) % 2 == 0 { GRASS_A } else { GRASS_B };
-                painter.rect_filled(Rect::from_min_max(a, b), 0.0, c);
+                let cell_rect = Rect::from_min_max(a, b);
+                let even = (row + col) % 2 == 0;
+                match if even { &tile_even } else { &tile_odd } {
+                    Some(tex) => {
+                        painter.image(tex.id(), cell_rect, full_uv, Color32::WHITE);
+                    }
+                    None => {
+                        let c = if even { GRASS_A } else { GRASS_B };
+                        painter.rect_filled(cell_rect, 0.0, c);
+                    }
+                }
+            }
+        }
+
+        // Украшения поверх фона и поля, под дорожкой и юнитами.
+        for d in &visuals.decor {
+            if let Some(tex) = self.sprite_texture(&ctx, &d.file) {
+                let a = to_screen(WorldVec::new(d.x, d.y));
+                let b = to_screen(WorldVec::new(d.x + d.w, d.y + d.h));
+                painter.image(tex.id(), Rect::from_min_max(a, b), full_uv, Color32::WHITE);
             }
         }
 
@@ -481,7 +518,6 @@ impl App {
             painter.circle_filled(to_screen(*p), r, Color32::from_rgb(230, 200, 120));
         }
 
-        let ctx = ui.ctx().clone();
         let time = ui.input(|i| i.time) as f32;
         let units = self.editor.project().units.clone();
         let types = self.editor.project().unit_types.clone();
@@ -680,6 +716,8 @@ impl App {
 
         self.unit_types_section(ui);
         ui.separator();
+        self.visuals_section(ui);
+        ui.separator();
         self.economy_section(ui);
         ui.separator();
         self.enemies_section(ui);
@@ -752,6 +790,108 @@ impl App {
             let r = self.editor.add_unit_type(def).map(|_| ());
             self.report(r);
         }
+    }
+
+    /// Оформление поля: фон, картинки клеток и украшения. Всё берётся из картинок проекта.
+    fn visuals_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Оформление поля");
+        ui.weak("Картинки копируются в папку проекта. Не выбрано — рисуется цвет.");
+        let grid = self.editor.project().grid;
+        let v = self.editor.project().visuals.clone();
+        let mut next = v.clone();
+
+        if let Some(change) = self.image_row(ui, "Фон", v.background.as_deref()) {
+            next.background = change;
+        }
+        let mut whole = v.area.is_none();
+        if ui
+            .checkbox(&mut whole, "Фон на всю сцену")
+            .on_hover_text("Выключите, чтобы задать фону свой прямоугольник в клетках.")
+            .changed()
+        {
+            next.area = if whole {
+                None
+            } else {
+                Some(RectDef {
+                    x: grid.origin.x,
+                    y: grid.origin.y,
+                    w: grid.cols as f32 * grid.cell_size,
+                    h: grid.rows as f32 * grid.cell_size,
+                })
+            };
+        }
+        if let Some(a) = next.area.as_mut() {
+            ui.horizontal(|ui| {
+                for (label, val) in [("x", &mut a.x), ("y", &mut a.y), ("ширина", &mut a.w), ("высота", &mut a.h)] {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(val).speed(0.1));
+                }
+            });
+        }
+
+        if let Some(change) = self.image_row(ui, "Клетки A (шахматка)", v.cell_even.as_deref()) {
+            next.cell_even = change;
+        }
+        if let Some(change) = self.image_row(ui, "Клетки B (шахматка)", v.cell_odd.as_deref()) {
+            next.cell_odd = change;
+        }
+
+        ui.label("Украшения: картинки поверх фона, под юнитами.");
+        let mut decor = next.decor.clone();
+        let mut remove = None;
+        for (i, d) in decor.iter_mut().enumerate() {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}. {}", i + 1, short_name(&d.file)));
+                    if ui.small_button("Удалить").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    for (label, val) in [("x", &mut d.x), ("y", &mut d.y), ("ширина", &mut d.w), ("высота", &mut d.h)] {
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(val).speed(0.1));
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            decor.remove(i);
+        }
+        if ui.button("Добавить украшение…").clicked() {
+            if let Some(file) = self.pick_asset("Картинки", &["png"]) {
+                // Новое украшение ставится справа от поля, его потом двигают числами.
+                decor.push(uw_engine::project::DecorDef {
+                    file,
+                    x: grid.origin.x + grid.cols as f32 * grid.cell_size + 1.0,
+                    y: grid.origin.y,
+                    w: 3.0,
+                    h: 3.0,
+                });
+            }
+        }
+        next.decor = decor;
+
+        if next != v {
+            let r = self.editor.set_visuals(next);
+            self.report(r);
+        }
+    }
+
+    /// Строка «подпись — файл — Выбрать / Убрать». Возвращает новое значение, если его выбрали или убрали.
+    fn image_row(&mut self, ui: &mut egui::Ui, label: &str, current: Option<&str>) -> Option<Option<String>> {
+        let mut result = None;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.label(current.map_or("цвет".to_string(), short_name));
+            if ui.button("Выбрать…").clicked() {
+                result = self.pick_asset("Картинки", &["png"]).map(Some);
+            }
+            if current.is_some() && ui.button("Убрать").clicked() {
+                result = Some(None);
+            }
+        });
+        result
     }
 
     fn economy_section(&mut self, ui: &mut egui::Ui) {
@@ -1068,6 +1208,11 @@ enum AssetOp {
 
 /// Название вида действия для выпадающего списка.
 const ATTACK_KINDS: [&str; 3] = ["Прямой выстрел", "Навесом (по параболе)", "Контактный (меч)"];
+
+/// Имя файла без папки, для подписи в интерфейсе.
+fn short_name(file: &str) -> String {
+    file.rsplit('/').next().unwrap_or(file).to_string()
+}
 
 fn type_color(index: usize) -> Color32 {
     UNIT_COLS[index % UNIT_COLS.len()]

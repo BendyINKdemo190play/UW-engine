@@ -143,6 +143,33 @@ pub fn draw_sprite(
     }
 }
 
+/// Рисует картинку целиком в экранный прямоугольник (x0, y0)-(x1, y1), растягивая её.
+/// Ближайший сосед: пиксель-арт не размывается. Прозрачные пиксели пропускаются.
+pub fn draw_image_rect(canvas: &mut Canvas, image: &Image, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let (w, h) = (x1 - x0, y1 - y0);
+    if image.width == 0 || image.height == 0 || !(w > 0.0 && h > 0.0) {
+        return;
+    }
+    let px0 = x0.floor().max(0.0) as i32;
+    let py0 = y0.floor().max(0.0) as i32;
+    let px1 = (x1.ceil() as i32).min(canvas.width as i32);
+    let py1 = (y1.ceil() as i32).min(canvas.height as i32);
+    for py in py0..py1 {
+        let v = ((py as f32 + 0.5 - y0) / h).clamp(0.0, 0.999_999);
+        let ty = (v * image.height as f32) as u32;
+        for px in px0..px1 {
+            let u = ((px as f32 + 0.5 - x0) / w).clamp(0.0, 0.999_999);
+            let tx = (u * image.width as f32) as u32;
+            let i = ((ty * image.width + tx) * 4) as usize;
+            let a = image.pixels[i + 3];
+            if a == 0 {
+                continue;
+            }
+            canvas.blend(px, py, Color::rgba(image.pixels[i], image.pixels[i + 1], image.pixels[i + 2], a));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +193,20 @@ mod tests {
         let img = load_png(Path::new("assets/demo/enemy.png")).expect("демо-картинка читается");
         assert_eq!((img.width, img.height), (256, 64));
         assert_eq!(img.pixels.len(), 256 * 64 * 4);
+    }
+
+    #[test]
+    fn image_stretches_over_rect_and_skips_transparent() {
+        // 2x1: слева красный непрозрачный, справа полностью прозрачный.
+        let img = Image { width: 2, height: 1, pixels: vec![255, 0, 0, 255, 0, 0, 0, 0] };
+        let mut c = Canvas::new(8, 4, Color::rgb(0, 0, 0));
+        draw_image_rect(&mut c, &img, 0.0, 0.0, 8.0, 4.0);
+        let at = |x: u32, y: u32| {
+            let i = ((y * 8 + x) * 4) as usize;
+            (c.pixels[i], c.pixels[i + 1], c.pixels[i + 2])
+        };
+        assert_eq!(at(1, 1), (255, 0, 0), "левая половина — красная");
+        assert_eq!(at(6, 1), (0, 0, 0), "правая половина прозрачна, фон остаётся");
     }
 
     #[test]
