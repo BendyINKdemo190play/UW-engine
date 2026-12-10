@@ -1,0 +1,23 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Тесты
+        run: cargo test --all-targets
+      - name: Сборка uw.exe и редактора
+        run: cargo build --release --bin uw --bin uw_editor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uw-windows
+          path: |
+            target/release/uw.exe
+            target/release/uw_editor.exe
